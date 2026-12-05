@@ -1,150 +1,193 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const Department = require('../models/Department');
 const Plan = require('../models/Plan');
-const { authMiddleware } = require('../middleware/auth');
-const { migrateLegacyRdTasksToNested, isSubtaskComplete } = require('../utils/rdTasks');
+const { authMiddleware, requireSystemAdmin } = require('../middleware/auth');
+const { calculatePlanPercentage } = require('../utils/planProgress');
+const { recordAudit } = require('../services/auditService');
 
 const router = express.Router();
 
-const calculatePlanPercentage = (plan, departmentName) => {
-    if (departmentName === 'R&D') {
-        const mts = plan.rdMainTasks && plan.rdMainTasks.length > 0 
-            ? plan.rdMainTasks 
-            : migrateLegacyRdTasksToNested(plan.tasks || []);
-
-        if (!mts.length) return 0;
-
-        let totalItems = 0;
-        let completedItems = 0;
-
-        for (const mt of mts) {
-            const subs = (mt.subtasks || []).filter(s => (s.title || '').trim() !== '');
-
-            if (subs.length > 0) {
-                totalItems += subs.length;
-                for (const s of subs) {
-                    if (isSubtaskComplete(s)) completedItems += 1;
-                }
-            } else if ((mt.title || '').trim() !== '') {
-                totalItems += 1;
-                const st = (mt.status || '').toLowerCase();
-                if (st === 'completed' || st === 'published') {
-                    completedItems += 1;
-                }
-            }
-        }
-
-        return totalItems === 0 ? 0 : Math.round((completedItems / totalItems) * 100);
-    }
-
-    if (departmentName === 'Marketing') {
-        if (!plan.tasks || plan.tasks.length === 0) return 0;
-
-        // Find main tasks and their indices
-        const mainTasks = [];
-        const mainTaskIndices = [];
-        plan.tasks.forEach((t, idx) => {
-            const isSubtask = !!t._isSubtask || (t.product === '' && (t.mediaType !== '' || t.mainGoal !== ''));
-            if (isSubtask) return;
-
-            const isValid = (t.product && t.product.trim()) || 
-                            (t.mainGoal && t.mainGoal.trim()) || 
-                            (t.description && t.description.trim()) || 
-                            (t.marketingChannel && t.marketingChannel.trim());
-            if (isValid) {
-                mainTasks.push(t);
-                mainTaskIndices.push(idx);
-            }
-        });
-
-        if (mainTasks.length === 0) return 0;
-
-        let sumPct = 0;
-        mainTasks.forEach((t, i) => {
-            const mainTaskIdx = mainTaskIndices[i];
-            const isRowCompleted = t.done || (t.status || '').toLowerCase() === 'completed' || (t.status || '').toLowerCase() === 'published';
-            if (isRowCompleted) {
-                sumPct += 100;
-                return;
-            }
-
-            let totalSub = 0;
-            let doneSub = 0;
-            for (let sidx = mainTaskIdx + 1; sidx < plan.tasks.length; sidx++) {
-                const st = plan.tasks[sidx];
-                const isSt = !!st._isSubtask || (st.product === '' && (st.mediaType !== '' || st.mainGoal !== ''));
-                if (!isSt) break;
-                totalSub++;
-                if (st.done || (st.status || '').toLowerCase() === 'completed' || (st.status || '').toLowerCase() === 'published') {
-                    doneSub++;
-                }
-            }
-
-            if (totalSub > 0) {
-                sumPct += Math.round((doneSub / totalSub) * 100);
-            }
-        });
-
-        return Math.round(sumPct / mainTasks.length);
-    }
-
-    if (!plan.tasks || plan.tasks.length === 0) return 0;
-
-    // Strict filter: only count tasks that have actual content in key fields
-    const validTasks = plan.tasks.filter(task =>
-        (task.product && task.product.trim()) || 
-        (task.mainGoal && task.mainGoal.trim()) || 
-        (task.description && task.description.trim()) || 
-        (task.marketingChannel && task.marketingChannel.trim())
-    );
-
-    if (validTasks.length === 0) return 0;
-
-    const completedTasks = validTasks.filter(task => {
-        const status = (task.status || '').toLowerCase();
-        return status === 'completed' || status === 'published' || task.done === true;
-    });
-
-    return Math.round((completedTasks.length / validTasks.length) * 100);
-};
-
-// Get all departments with their current progress
-router.get('/', authMiddleware, async (req, res) => {
+// Get all active (or archived if requested) departments with standardized progress
+router.get('/', authMiddleware, async (req, res, next) => {
     try {
-        const departments = await Department.find().lean();
-        
-        // Single optimized query with projection
-        const allPlans = await Plan.find({}, 'department tasks.product tasks.mainGoal tasks.description tasks.marketingChannel tasks.status tasks.done rdMainTasks.title rdMainTasks.status rdMainTasks.subtasks.title rdMainTasks.subtasks.status rdMainTasks.subtasks.isDone').lean();
+        const includeArchived = req.query.includeArchived === 'true';
+        const filter = includeArchived ? {} : { isArchived: { $ne: true } };
 
-        // Group plans by department ID
+        const [departments, allPlans] = await Promise.all([
+            Department.find(filter)
+                .populate('headUserId', 'username fullName email')
+                .populate('parentDepartmentId', 'name')
+                .sort({ name: 1 })
+                .lean(),
+            Plan.find(
+                { isArchived: { $ne: true }, isTemplate: { $ne: true } },
+                'department tasks.product tasks.mainGoal tasks.description tasks.marketingChannel tasks.assets tasks.status tasks.done tasks._isSubtask tasks.mediaType rdMainTasks.title rdMainTasks.status rdMainTasks.isDone rdMainTasks.subtasks.title rdMainTasks.subtasks.status rdMainTasks.subtasks.isDone'
+            ).lean()
+        ]);
+
         const plansByDept = {};
         for (const plan of allPlans) {
-            const deptId = plan.department.toString();
+            const deptId = String(plan.department);
             if (!plansByDept[deptId]) plansByDept[deptId] = [];
             plansByDept[deptId].push(plan);
         }
-        
+
         for (const dept of departments) {
-            const plans = plansByDept[dept._id.toString()] || [];
-
+            const plans = plansByDept[String(dept._id)] || [];
+            dept.planCount = plans.length;
             if (plans.length > 0) {
-                const totalProgress = plans.reduce((sum, plan) => {
-                    return sum + calculatePlanPercentage(plan, dept.name);
-                }, 0);
-
+                const totalProgress = plans.reduce((sum, p) => sum + calculatePlanPercentage(p, dept.name), 0);
                 dept.completionPercent = Math.round(totalProgress / plans.length);
             } else {
                 dept.completionPercent = 0;
             }
         }
-        
+
         res.json(departments);
     } catch (err) {
-        console.error('Error fetching departments with progress:', err);
-        res.status(500).json({ message: err.message });
+        next(err);
+    }
+});
+
+// Phase 2.2: Configurable Department Management (Create / Edit / Archive without code changes)
+router.post('/', authMiddleware, requireSystemAdmin, async (req, res, next) => {
+    try {
+        const {
+            name,
+            code = '',
+            description = '',
+            headUserId = null,
+            headEmployeeId = null,
+            parentDepartmentId = null,
+            branchName = '',
+            objectives = [],
+            enabledModules = [],
+            sheetType = 'generic'
+        } = req.body || {};
+
+        if (!name || !String(name).trim()) {
+            return res.status(400).json({ message: 'Department name is required' });
+        }
+
+        const dept = await Department.create({
+            organizationId: req.user.organizationId || null,
+            name: String(name).trim(),
+            code: String(code).trim().toUpperCase(),
+            description: String(description).trim(),
+            headUserId: headUserId && mongoose.isValidObjectId(headUserId) ? headUserId : null,
+            headEmployeeId: headEmployeeId && mongoose.isValidObjectId(headEmployeeId) ? headEmployeeId : null,
+            parentDepartmentId: parentDepartmentId && mongoose.isValidObjectId(parentDepartmentId) ? parentDepartmentId : null,
+            branchName: String(branchName).trim(),
+            objectives: Array.isArray(objectives) ? objectives.map((o) => String(o).trim()).filter(Boolean) : [],
+            enabledModules: Array.isArray(enabledModules) ? enabledModules : [],
+            sheetType: ['generic', 'marketing', 'finance', 'rnd', 'admin', 'production'].includes(sheetType)
+                ? sheetType
+                : 'generic',
+            isArchived: false
+        });
+
+        await recordAudit({
+            req,
+            action: 'DEPARTMENT_CREATED',
+            module: 'departments',
+            resourceType: 'Department',
+            resourceId: dept._id,
+            summary: `Created department "${dept.name}"`
+        });
+
+        res.status(201).json(dept);
+    } catch (err) {
+        if (err.code === 11000) return res.status(409).json({ message: 'Department with this name already exists' });
+        next(err);
+    }
+});
+
+router.patch('/:id', authMiddleware, requireSystemAdmin, async (req, res, next) => {
+    try {
+        if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'Invalid department id' });
+
+        const dept = await Department.findById(req.params.id);
+        if (!dept) return res.status(404).json({ message: 'Department not found' });
+
+        const {
+            name,
+            code,
+            description,
+            headUserId,
+            headEmployeeId,
+            parentDepartmentId,
+            branchName,
+            objectives,
+            enabledModules,
+            sheetType,
+            isArchived
+        } = req.body || {};
+
+        if (name !== undefined && String(name).trim()) dept.name = String(name).trim();
+        if (code !== undefined) dept.code = String(code).trim().toUpperCase();
+        if (description !== undefined) dept.description = String(description).trim();
+        if (headUserId !== undefined) dept.headUserId = headUserId && mongoose.isValidObjectId(headUserId) ? headUserId : null;
+        if (headEmployeeId !== undefined) dept.headEmployeeId = headEmployeeId && mongoose.isValidObjectId(headEmployeeId) ? headEmployeeId : null;
+        if (parentDepartmentId !== undefined) {
+            if (String(parentDepartmentId) === String(dept._id)) {
+                return res.status(400).json({ message: 'Department cannot be its own parent' });
+            }
+            dept.parentDepartmentId = parentDepartmentId && mongoose.isValidObjectId(parentDepartmentId) ? parentDepartmentId : null;
+        }
+        if (branchName !== undefined) dept.branchName = String(branchName).trim();
+        if (objectives !== undefined && Array.isArray(objectives)) {
+            dept.objectives = objectives.map((o) => String(o).trim()).filter(Boolean);
+        }
+        if (enabledModules !== undefined && Array.isArray(enabledModules)) {
+            dept.enabledModules = enabledModules;
+        }
+        if (sheetType !== undefined && ['generic', 'marketing', 'finance', 'rnd', 'admin', 'production'].includes(sheetType)) {
+            dept.sheetType = sheetType;
+        }
+        if (isArchived !== undefined) dept.isArchived = Boolean(isArchived);
+
+        await dept.save();
+        await recordAudit({
+            req,
+            action: 'DEPARTMENT_UPDATED',
+            module: 'departments',
+            resourceType: 'Department',
+            resourceId: dept._id,
+            summary: `Updated department "${dept.name}" (archived: ${dept.isArchived})`
+        });
+
+        res.json(dept);
+    } catch (err) {
+        if (err.code === 11000) return res.status(409).json({ message: 'Department name already exists' });
+        next(err);
+    }
+});
+
+// Archive department safely (never hard-deletes historical plans)
+router.delete('/:id', authMiddleware, requireSystemAdmin, async (req, res, next) => {
+    try {
+        if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'Invalid department id' });
+        const dept = await Department.findByIdAndUpdate(
+            req.params.id,
+            { $set: { isArchived: true } },
+            { new: true }
+        );
+        if (!dept) return res.status(404).json({ message: 'Department not found' });
+
+        await recordAudit({
+            req,
+            action: 'DEPARTMENT_ARCHIVED',
+            module: 'departments',
+            resourceType: 'Department',
+            resourceId: dept._id,
+            summary: `Archived department "${dept.name}"`
+        });
+
+        res.json({ message: 'Department archived', department: dept });
+    } catch (err) {
+        next(err);
     }
 });
 
 module.exports = router;
-
-

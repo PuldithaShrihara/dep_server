@@ -1,86 +1,98 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const { authMiddleware, departmentEditMiddleware } = require('../middleware/auth');
 const ProductMetric = require('../models/ProductMetric');
 const Product = require('../models/Product');
 
 // GET /api/products/metrics
-// Fetch metrics for all products for a specific month and year
-router.get('/metrics', authMiddleware, async (req, res) => {
+router.get('/metrics', authMiddleware, async (req, res, next) => {
     try {
         const { month, year } = req.query;
         if (!month || !year) {
             return res.status(400).json({ message: 'Month and year are required' });
         }
+        const parsedYear = Number(year);
+        if (!Number.isFinite(parsedYear) || parsedYear < 2000 || parsedYear > 2100) {
+            return res.status(400).json({ message: 'Invalid year' });
+        }
 
-        const metrics = await ProductMetric.find({ month, year: Number(year) });
+        const metrics = await ProductMetric.find({ month: String(month), year: parsedYear }).lean();
         res.json(metrics);
     } catch (err) {
-        console.error('Error fetching product metrics:', err);
-        res.status(500).json({ message: 'Server error fetching product metrics' });
+        next(err);
     }
 });
 
 // GET /api/products/:productId/metrics
-// Fetch metrics for a specific product for a specific month and year
-router.get('/:productId/metrics', authMiddleware, async (req, res) => {
+router.get('/:productId/metrics', authMiddleware, async (req, res, next) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.productId)) {
+            return res.status(400).json({ message: 'Invalid product id' });
+        }
         const { month, year } = req.query;
         if (!month || !year) {
             return res.status(400).json({ message: 'Month and year are required' });
         }
+        const parsedYear = Number(year);
+        if (!Number.isFinite(parsedYear) || parsedYear < 2000 || parsedYear > 2100) {
+            return res.status(400).json({ message: 'Invalid year' });
+        }
 
-        const metric = await ProductMetric.findOne({ 
-            productId: req.params.productId, 
-            month, 
-            year: Number(year) 
-        });
-        
-        // Return empty metric object instead of 404 so frontend can easily bind to it
+        const metric = await ProductMetric.findOne({
+            productId: req.params.productId,
+            month: String(month),
+            year: parsedYear
+        }).lean();
+
         res.json(metric || { monthlyBudget: '', monthlyTarget: '' });
     } catch (err) {
-        console.error('Error fetching product metric:', err);
-        res.status(500).json({ message: 'Server error fetching product metric' });
+        next(err);
     }
 });
 
 // PUT /api/products/:productId/metrics
-// Upsert metrics for a specific product
-router.put('/:productId/metrics', authMiddleware, departmentEditMiddleware, async (req, res) => {
+// departmentEditMiddleware now accurately resolves product -> product.departmentId!
+router.put('/:productId/metrics', authMiddleware, departmentEditMiddleware, async (req, res, next) => {
     try {
-        const { month, year, monthlyBudget, monthlyTarget } = req.body;
-        
+        if (!mongoose.Types.ObjectId.isValid(req.params.productId)) {
+            return res.status(400).json({ message: 'Invalid product id' });
+        }
+        const { month, year, monthlyBudget, monthlyTarget } = req.body || {};
+
         if (!month || !year) {
             return res.status(400).json({ message: 'Month and year are required' });
         }
+        const parsedYear = Number(year);
+        if (!Number.isFinite(parsedYear) || parsedYear < 2000 || parsedYear > 2100) {
+            return res.status(400).json({ message: 'Invalid year' });
+        }
 
-        // Validate product exists
-        const product = await Product.findById(req.params.productId);
+        const product = await Product.findById(req.params.productId).lean();
         if (!product) {
             return res.status(404).json({ message: 'Product not found' });
         }
 
-        // Parse numbers properly, allowing null for empty values
         const parseNumberValue = (val) => {
             if (val === '' || val === null || val === undefined) return null;
             const parsed = Number(val);
-            return isNaN(parsed) ? null : parsed;
+            return Number.isNaN(parsed) ? NaN : parsed;
         };
 
         const parsedTarget = parseNumberValue(monthlyTarget);
-
         if (parsedTarget !== null && (!Number.isFinite(parsedTarget) || parsedTarget < 0)) {
             return res.status(400).json({ message: 'Monthly Target must be a valid non-negative finite number' });
         }
 
-        // Allow monthlyBudget to be any string, or null if empty
-        const finalBudget = (monthlyBudget === '' || monthlyBudget === null || monthlyBudget === undefined) ? null : String(monthlyBudget);
+        const finalBudget = (monthlyBudget === '' || monthlyBudget === null || monthlyBudget === undefined)
+            ? null
+            : String(monthlyBudget).trim();
 
         const metric = await ProductMetric.findOneAndUpdate(
-            { 
-                productId: req.params.productId, 
-                month, 
-                year: Number(year) 
+            {
+                productId: req.params.productId,
+                month: String(month),
+                year: parsedYear
             },
             {
                 $set: {
@@ -94,8 +106,7 @@ router.put('/:productId/metrics', authMiddleware, departmentEditMiddleware, asyn
 
         res.json(metric);
     } catch (err) {
-        console.error('Error updating product metrics:', err);
-        res.status(500).json({ message: 'Server error updating product metrics' });
+        next(err);
     }
 });
 

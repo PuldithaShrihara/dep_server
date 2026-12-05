@@ -1,6 +1,13 @@
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const User = require('../models/User');
-const { isAdminRole, isDepartmentHeadRole, isViewOnlyRole, canViewAdminArea } = require('../utils/roles');
+const {
+    isAdminRole,
+    isDepartmentHeadRole,
+    isViewOnlyRole,
+    canViewAdminArea,
+    canAccessHrConfidential
+} = require('../utils/roles');
 
 const authMiddleware = async (req, res, next) => {
     let token = req.header('Authorization')?.replace('Bearer ', '');
@@ -10,18 +17,22 @@ const authMiddleware = async (req, res, next) => {
     }
 
     if (!token) {
-        // Never impersonate in production — breaks real auth and confuses /api/auth/me in hosted apps.
         if (process.env.NODE_ENV !== 'production' && process.env.AUTH_DEV_NO_TOKEN_BYPASS === 'true') {
             const sadmin = await User.findOne({ username: 'sadmin' });
             if (sadmin) {
                 req.user = {
                     id: sadmin._id,
                     role: sadmin.role,
+                    roleId: sadmin.roleId || null,
+                    organizationId: sadmin.organizationId || null,
                     department: sadmin.department,
+                    departmentId: sadmin.departmentId || null,
+                    employeeId: sadmin.employeeId || null,
                     username: sadmin.username,
                     fullName: sadmin.fullName,
                     email: sadmin.email,
-                    status: sadmin.status
+                    status: sadmin.status,
+                    tokenVersion: sadmin.tokenVersion || 0
                 };
                 return next();
             }
@@ -42,18 +53,33 @@ const authMiddleware = async (req, res, next) => {
             return res.status(401).json({ message: 'User not found' });
         }
 
-        if (user.status === 'Inactive') {
-            return res.status(403).json({ message: 'Account is inactive' });
+        if (user.status === 'Inactive' || user.status === 'Locked') {
+            return res.status(403).json({ message: 'Account is inactive or locked' });
+        }
+
+        if (typeof user.isLocked === 'function' && user.isLocked()) {
+            return res.status(403).json({ message: 'Account is temporarily locked' });
+        }
+
+        const currentTokenVersion = user.tokenVersion || 0;
+        const decodedVersion = decoded.tokenVersion ?? 0;
+        if (decodedVersion !== currentTokenVersion) {
+            return res.status(401).json({ message: 'Session has been revoked. Please sign in again.' });
         }
 
         req.user = {
             id: user._id,
             role: user.role,
+            roleId: user.roleId || null,
+            organizationId: user.organizationId || null,
             department: user.department,
+            departmentId: user.departmentId || null,
+            employeeId: user.employeeId || null,
             username: user.username,
             fullName: user.fullName,
             email: user.email,
-            status: user.status
+            status: user.status,
+            tokenVersion: currentTokenVersion
         };
         next();
     } catch (err) {
@@ -64,14 +90,14 @@ const authMiddleware = async (req, res, next) => {
 
 const roleMiddleware = (roles) => {
     return (req, res, next) => {
-        if (!roles.includes(req.user.role)) {
+        if (!req.user || !roles.includes(req.user.role)) {
             return res.status(403).json({ message: 'Access denied' });
         }
         next();
     };
 };
 
-/** Only system admins may manage users and global settings. */
+/** System/Org admins or Admin-department heads may view admin/HR area. */
 const requireAdmin = (req, res, next) => {
     if (!canViewAdminArea(req.user)) {
         return res.status(403).json({ message: 'Admin access required' });
@@ -79,12 +105,41 @@ const requireAdmin = (req, res, next) => {
     next();
 };
 
-// Admin: full access (unless scoped). Department heads: own department only. Users: no mutations.
+/** Only global Admins (not department-scoped heads) may manage users, roles, org settings. */
+const requireSuperAdmin = (req, res, next) => {
+    if (!req.user || req.user.status !== 'Active' || !isAdminRole(req.user.role)) {
+        return res.status(403).json({ message: 'System administrator access required' });
+    }
+    if (req.user.department && req.user.department !== 'Admin') {
+        return res.status(403).json({ message: 'System administrator access required' });
+    }
+    next();
+};
+
+/** HR confidentiality guard for employee/insurance/resignation records. */
+const requireHrAccess = (req, res, next) => {
+    if (!canAccessHrConfidential(req.user)) {
+        return res.status(403).json({ message: 'HR authorization required' });
+    }
+    next();
+};
+
+/** Blocks read-only / User / Employee roles from mutating shared business records. */
+const requireNonReadOnly = (req, res, next) => {
+    if (!req.user || isViewOnlyRole(req.user.role) || req.user.role === 'Employee') {
+        return res.status(403).json({
+            message: 'Access denied: Read-only accounts cannot modify records.'
+        });
+    }
+    next();
+};
+
+// Admin: full access (unless scoped). Department heads: own department only (must have department). Users/ReadOnly: no mutations.
 const departmentEditMiddleware = async (req, res, next) => {
     try {
-        if (isViewOnlyRole(req.user.role)) {
+        if (!req.user || isViewOnlyRole(req.user.role) || req.user.role === 'Employee') {
             return res.status(403).json({
-                message: 'Access denied: You have read-only access and cannot create, edit, or delete plans.'
+                message: 'Access denied: You have read-only access and cannot create, edit, or delete records.'
             });
         }
 
@@ -93,16 +148,25 @@ const departmentEditMiddleware = async (req, res, next) => {
 
         let targetDepartment = null;
         const body = req.body || {};
+        const deptCandidate = body.department || body.departmentId;
 
-        if (body.department) {
-            targetDepartment = await Department.findById(body.department);
+        if (deptCandidate) {
+            if (mongoose.Types.ObjectId.isValid(deptCandidate)) {
+                targetDepartment = await Department.findById(deptCandidate);
+            } else if (typeof deptCandidate === 'string') {
+                targetDepartment = await Department.findOne({ name: deptCandidate });
+            }
             if (!targetDepartment) {
                 return res.status(404).json({ message: 'Department not found' });
             }
         }
 
-        if (req.params.id && !targetDepartment) {
-            const plan = await Plan.findById(req.params.id);
+        const planIdCandidate = req.params.id || body.planId;
+        if (planIdCandidate && !targetDepartment) {
+            if (!mongoose.Types.ObjectId.isValid(planIdCandidate)) {
+                return res.status(400).json({ message: 'Invalid plan id' });
+            }
+            const plan = await Plan.findById(planIdCandidate);
             if (!plan) {
                 return res.status(404).json({ message: 'Plan not found' });
             }
@@ -112,26 +176,28 @@ const departmentEditMiddleware = async (req, res, next) => {
             }
         }
 
-        // If user is restricted to a specific department, enforce it (EVEN FOR ADMINS)
         if (req.user.department) {
-            if (targetDepartment) {
-                if (req.user.department !== targetDepartment.name) {
-                    return res.status(403).json({
-                        message: `Access denied: You can only edit plans for ${req.user.department} department`
-                    });
-                }
+            if (targetDepartment && req.user.department !== targetDepartment.name) {
+                return res.status(403).json({
+                    message: `Access denied: You can only edit records for ${req.user.department} department`
+                });
             }
-        } else {
-            // If they are NOT restricted to a department, they must be an Admin or DeptHead to edit globally
             if (!isAdminRole(req.user.role) && !isDepartmentHeadRole(req.user.role)) {
                 return res.status(403).json({ message: 'Access denied' });
+            }
+        } else {
+            // Without an assigned department, ONLY global Admin roles may edit
+            if (!isAdminRole(req.user.role)) {
+                return res.status(403).json({
+                    message: 'Access denied: A department assignment is required to edit records.'
+                });
             }
         }
 
         next();
     } catch (err) {
         console.error('Department edit middleware error:', err);
-        res.status(500).json({ message: err.message });
+        res.status(500).json({ message: 'Authorization check failed' });
     }
 };
 
@@ -139,5 +205,10 @@ module.exports = {
     authMiddleware,
     roleMiddleware,
     requireAdmin,
+    requireSuperAdmin,
+    requireSystemAdmin: requireSuperAdmin,
+    requireHrAccess,
+    requireNonReadOnly,
+    requireWriteAccess: requireNonReadOnly,
     departmentEditMiddleware
 };
