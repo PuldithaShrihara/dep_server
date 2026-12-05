@@ -19,4 +19,4 @@ const hrTaskSchema = new mongoose.Schema(
 
 hrTaskSchema.index({ area: 1, label: 1 }, { unique: true });
 
-module.exports = mongoose.model('HrTask', hrTaskSchema);
+module.exports = mongoose.models.HrTask || mongoose.model('HrTask', hrTaskSchema);

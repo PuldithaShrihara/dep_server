@@ -19,6 +19,6 @@ const hrAreaSchema = new mongoose.Schema(
 
 hrAreaSchema.index({ title: 1 }, { unique: true });
 
-module.exports = mongoose.model('HrArea', hrAreaSchema);
+module.exports = mongoose.models.HrArea || mongoose.model('HrArea', hrAreaSchema);
 module.exports.HR_CATEGORIES = HR_CATEGORIES;
 module.exports.HR_FREQUENCIES = HR_FREQUENCIES;

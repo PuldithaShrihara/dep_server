@@ -16,4 +16,4 @@ const productSchema = new mongoose.Schema({
 
 productSchema.index({ departmentId: 1, isArchived: 1 });
 
-module.exports = mongoose.model('Product', productSchema);
+module.exports = mongoose.models.Product || mongoose.model('Product', productSchema);

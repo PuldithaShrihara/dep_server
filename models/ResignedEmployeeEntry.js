@@ -33,4 +33,4 @@ const resignedEmployeeEntrySchema = new mongoose.Schema(
 
 resignedEmployeeEntrySchema.index({ month: 1, year: 1, isArchived: 1 });
 
-module.exports = mongoose.model('ResignedEmployeeEntry', resignedEmployeeEntrySchema);
+module.exports = mongoose.models.ResignedEmployeeEntry || mongoose.model('ResignedEmployeeEntry', resignedEmployeeEntrySchema);

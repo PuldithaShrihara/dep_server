@@ -62,7 +62,7 @@ const authMiddleware = async (req, res, next) => {
         }
 
         const currentTokenVersion = user.tokenVersion || 0;
-        const decodedVersion = decoded.tokenVersion ?? 0;
+        const decodedVersion = decoded.tv ?? decoded.tokenVersion ?? 0;
         if (decodedVersion !== currentTokenVersion) {
             return res.status(401).json({ message: 'Session has been revoked. Please sign in again.' });
         }
@@ -145,6 +145,7 @@ const departmentEditMiddleware = async (req, res, next) => {
 
         const Department = require('../models/Department');
         const Plan = require('../models/Plan');
+        const Product = require('../models/Product');
 
         let targetDepartment = null;
         const body = req.body || {};
@@ -158,6 +159,19 @@ const departmentEditMiddleware = async (req, res, next) => {
             }
             if (!targetDepartment) {
                 return res.status(404).json({ message: 'Department not found' });
+            }
+        }
+
+        if (req.params.productId && !targetDepartment) {
+            if (!mongoose.Types.ObjectId.isValid(req.params.productId)) {
+                return res.status(400).json({ message: 'Invalid product id' });
+            }
+            const product = await Product.findById(req.params.productId);
+            if (!product) {
+                return res.status(404).json({ message: 'Product not found' });
+            }
+            if (product.departmentId) {
+                targetDepartment = await Department.findById(product.departmentId);
             }
         }
 

@@ -31,4 +31,4 @@ const insuranceEntrySchema = new mongoose.Schema(
 
 insuranceEntrySchema.index({ namespace: 1, month: 1, year: 1, isArchived: 1 });
 
-module.exports = mongoose.model('InsuranceEntry', insuranceEntrySchema);
+module.exports = mongoose.models.InsuranceEntry || mongoose.model('InsuranceEntry', insuranceEntrySchema);

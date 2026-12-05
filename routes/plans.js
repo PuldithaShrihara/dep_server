@@ -793,4 +793,45 @@ router.delete('/:id', authMiddleware, validateObjectIdParams('id'), departmentEd
     }
 });
 
+// Submit plan for manager/admin approval
+router.post('/:id/submit', authMiddleware, validateObjectIdParams('id'), departmentEditMiddleware, async (req, res, next) => {
+    try {
+        const plan = await Plan.findById(req.params.id);
+        if (!plan) return res.status(404).json({ message: 'Plan not found' });
+        plan.approvalStatus = 'Submitted';
+        plan.status = 'Submitted';
+        await plan.save();
+        res.json(plan);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// Approve or request revision on a submitted plan
+router.post('/:id/review', authMiddleware, validateObjectIdParams('id'), async (req, res, next) => {
+    try {
+        if (!['Admin', 'SystemAdmin', 'OrgAdmin', 'DepartmentHead', 'Manager', 'DeptHead'].includes(req.user.role)) {
+            return res.status(403).json({ message: 'Only managers or administrators can review plans' });
+        }
+        const { decision, feedback } = req.body || {};
+        if (!['approve', 'revision'].includes(decision)) {
+            return res.status(400).json({ message: 'Decision must be "approve" or "revision"' });
+        }
+        const plan = await Plan.findById(req.params.id);
+        if (!plan) return res.status(404).json({ message: 'Plan not found' });
+
+        plan.approvalStatus = decision === 'approve' ? 'Approved' : 'Revision Required';
+        plan.status = decision === 'approve' ? 'Approved' : 'Revision Required';
+        plan.managerFeedback = String(feedback || '').trim();
+        if (decision === 'approve') {
+            plan.approvedBy = req.user.id;
+            plan.approvedAt = new Date();
+        }
+        await plan.save();
+        res.json(plan);
+    } catch (err) {
+        next(err);
+    }
+});
+
 module.exports = router;

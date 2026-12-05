@@ -15,4 +15,4 @@ const hrMemberSchema = new mongoose.Schema(
 
 hrMemberSchema.index({ name: 1 }, { unique: true });
 
-module.exports = mongoose.model('HrMember', hrMemberSchema);
+module.exports = mongoose.models.HrMember || mongoose.model('HrMember', hrMemberSchema);

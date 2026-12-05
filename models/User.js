@@ -78,5 +78,5 @@ userSchema.methods.isLocked = function () {
     return Boolean(this.lockUntil && this.lockUntil.getTime() > Date.now());
 };
 
-module.exports = mongoose.model('User', userSchema);
+module.exports = mongoose.models.User || mongoose.model('User', userSchema);
 module.exports.ROLE_VALUES = ROLE_VALUES;

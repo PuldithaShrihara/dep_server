@@ -12,4 +12,4 @@ const productMetricSchema = new mongoose.Schema({
 // Compound unique index to enforce one record per product/month/year
 productMetricSchema.index({ productId: 1, month: 1, year: 1 }, { unique: true });
 
-module.exports = mongoose.model('ProductMetric', productMetricSchema);
+module.exports = mongoose.models.ProductMetric || mongoose.model('ProductMetric', productMetricSchema);

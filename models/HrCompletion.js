@@ -26,4 +26,4 @@ const hrCompletionSchema = new mongoose.Schema(
 hrCompletionSchema.index({ task: 1, month: 1, year: 1 }, { unique: true });
 hrCompletionSchema.index({ month: 1, year: 1 });
 
-module.exports = mongoose.model('HrCompletion', hrCompletionSchema);
+module.exports = mongoose.models.HrCompletion || mongoose.model('HrCompletion', hrCompletionSchema);

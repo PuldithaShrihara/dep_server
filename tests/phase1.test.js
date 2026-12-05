@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const { PassThrough } = require('node:stream');
 const jwt = require('jsonwebtoken');
 
@@ -27,81 +28,7 @@ const HrCompletion = require('../models/HrCompletion');
 const { seedDefaultUsers } = require('../utils/seedDefaultUsers');
 const { seedHrEntities } = require('../utils/seedHrEntities');
 
-async function injectRequest(targetApp, { method = 'GET', url = '/', headers = {}, body } = {}) {
-    const reqStream = new PassThrough();
-    const rawBody = body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : '';
-    const lowerHeaders = {};
-    for (const [k, v] of Object.entries(headers)) {
-        lowerHeaders[k.toLowerCase()] = v;
-    }
-    if (rawBody && !lowerHeaders['content-length']) {
-        lowerHeaders['content-length'] = String(Buffer.byteLength(rawBody));
-    }
-
-    reqStream.method = method;
-    reqStream.url = url;
-    reqStream.originalUrl = url;
-    reqStream.headers = lowerHeaders;
-    reqStream.socket = { remoteAddress: '127.0.0.1' };
-    reqStream.connection = reqStream.socket;
-
-    if (rawBody) {
-        reqStream.end(rawBody);
-    } else {
-        reqStream.end();
-    }
-
-    return new Promise((resolve, reject) => {
-        const resHeaders = {};
-        let statusCode = 200;
-        const chunks = [];
-        const res = {
-            statusCode: 200,
-            headersSent: false,
-            locals: {},
-            setHeader(k, v) { resHeaders[k.toLowerCase()] = v; },
-            getHeader(k) { return resHeaders[k.toLowerCase()]; },
-            removeHeader(k) { delete resHeaders[k.toLowerCase()]; },
-            header(k, v) { this.setHeader(k, v); return this; },
-            status(code) { statusCode = code; this.statusCode = code; return this; },
-            writeHead(code, hdrs) {
-                statusCode = code;
-                this.statusCode = code;
-                if (hdrs) {
-                    for (const [k, v] of Object.entries(hdrs)) this.setHeader(k, v);
-                }
-                return this;
-            },
-            write(chunk) {
-                if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-                return true;
-            },
-            end(chunk) {
-                if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-                this.headersSent = true;
-                const text = Buffer.concat(chunks).toString('utf8');
-                let jsonBody = null;
-                try { jsonBody = JSON.parse(text); } catch { /* not json */ }
-                resolve({ status: statusCode, headers: resHeaders, text, body: jsonBody });
-            },
-            json(obj) {
-                this.setHeader('content-type', 'application/json');
-                return this.end(JSON.stringify(obj));
-            },
-            send(val) {
-                if (typeof val === 'object' && val !== null && !Buffer.isBuffer(val)) {
-                    return this.json(val);
-                }
-                return this.end(val);
-            }
-        };
-
-        targetApp(reqStream, res, (err) => {
-            if (err) reject(err);
-            else resolve({ status: 404, headers: resHeaders, text: '', body: null });
-        });
-    });
-}
+const { injectRequest } = require('./httpTestHelper');
 
 test('Phase 1.1: Password policy enforces complexity', () => {
     assert.ok(validatePassword('short'));

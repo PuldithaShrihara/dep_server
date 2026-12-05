@@ -23,4 +23,4 @@ const NewEmployeeEntrySchema = new mongoose.Schema(
 NewEmployeeEntrySchema.index({ month: 1, year: 1, sortOrder: 1 });
 NewEmployeeEntrySchema.index({ month: 1, year: 1, nic: 1 });
 
-module.exports = mongoose.model('NewEmployeeEntry', NewEmployeeEntrySchema);
+module.exports = mongoose.models.NewEmployeeEntry || mongoose.model('NewEmployeeEntry', NewEmployeeEntrySchema);

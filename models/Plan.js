@@ -139,4 +139,4 @@ const planSchema = new mongoose.Schema({
 planSchema.index({ department: 1, year: -1, month: -1 });
 planSchema.index({ organizationId: 1, department: 1, isArchived: 1 });
 
-module.exports = mongoose.model('Plan', planSchema);
+module.exports = mongoose.models.Plan || mongoose.model('Plan', planSchema);
