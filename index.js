@@ -168,6 +168,7 @@ async function startServer() {
         for (const candidate of candidates) {
             try {
                 console.log(`Connecting to ${candidate.label}...`);
+                await mongoose.disconnect(); // Clear any dangling state from previous failed attempts
                 await mongoose.connect(candidate.uri, connectOpts);
                 connectedLabel = candidate.label;
                 break;
@@ -175,6 +176,7 @@ async function startServer() {
                 lastErr = err;
                 const msg = String(err?.message || err);
                 console.warn(`Connection failed for ${candidate.label}: ${msg}`);
+                await mongoose.disconnect(); // Clean up before next iteration
             }
         }
 
