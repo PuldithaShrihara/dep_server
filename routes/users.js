@@ -9,6 +9,7 @@ const { validatePassword } = require('../utils/passwordPolicy');
 const { DEPARTMENT_HEAD_ROLES, isAdminRole } = require('../utils/roles');
 const { seedDefaultUsers } = require('../utils/seedDefaultUsers');
 const { recordAudit } = require('../services/auditService');
+const { getOrgScopeFilter, resolveUserOrgId } = require('../utils/orgScope');
 
 const router = express.Router();
 
@@ -73,7 +74,8 @@ router.use(authMiddleware, requireSystemAdmin);
 router.get('/', async (req, res, next) => {
     try {
         const { department, role, status, search, page, limit } = req.query;
-        const filter = {};
+        const orgFilter = await getOrgScopeFilter(req);
+        const filter = { ...orgFilter };
         if (department && department !== 'all') filter.department = department;
         if (role && role !== 'all') {
             if (role === 'DepartmentHead') {

@@ -66,7 +66,9 @@ const userSchema = new mongoose.Schema(
         },
 
         // Scheduled deactivation for offboarding (never auto-deactivate immediately on resignation entry)
-        scheduledDeactivationAt: { type: Date, default: null }
+        scheduledDeactivationAt: { type: Date, default: null },
+        isPlatformAdmin: { type: Boolean, default: false },
+        mustChangePassword: { type: Boolean, default: false }
     },
     { timestamps: true }
 );

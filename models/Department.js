@@ -8,7 +8,7 @@ const departmentSchema = new mongoose.Schema(
             default: null,
             index: true
         },
-        name: { type: String, required: true, unique: true, trim: true },
+        name: { type: String, required: true, trim: true },
         code: { type: String, trim: true, uppercase: true, default: '' },
         description: { type: String, default: '', trim: true },
         sheetType: {
@@ -27,5 +27,7 @@ const departmentSchema = new mongoose.Schema(
     },
     { timestamps: true }
 );
+
+departmentSchema.index({ organizationId: 1, name: 1 }, { unique: true });
 
 module.exports = mongoose.models.Department || mongoose.model('Department', departmentSchema);

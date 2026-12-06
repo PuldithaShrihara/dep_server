@@ -7,6 +7,7 @@ const HrTask = require('../models/HrTask');
 const HrCompletion = require('../models/HrCompletion');
 const { authMiddleware } = require('../middleware/auth');
 const { canAccessHrConfidential } = require('../utils/roles');
+const { getOrgScopeFilter } = require('../utils/orgScope');
 const { calculatePlanStats } = require('../utils/planProgress');
 const { generatePdfBuffer, generateExcelXmlBuffer } = require('../utils/documentExport');
 
@@ -25,9 +26,10 @@ function escapeCsvCell(val) {
 router.get('/overview', async (req, res, next) => {
     try {
         const { department, branch, year } = req.query;
+        const orgFilter = await getOrgScopeFilter(req);
         const deptFilter = req.user.department || (department && department !== 'all' ? department : null);
 
-        const taskFilter = { isArchived: { $ne: true } };
+        const taskFilter = { ...orgFilter, isArchived: { $ne: true } };
         if (deptFilter) taskFilter.department = deptFilter;
 
         const todayIso = new Date().toISOString().slice(0, 10);
@@ -36,11 +38,12 @@ router.get('/overview', async (req, res, next) => {
 
         const [departments, allPlans, tasksTotal, tasksCompleted, tasksOverdue] = await Promise.all([
             Department.find({
+                ...orgFilter,
                 isArchived: { $ne: true },
                 ...(deptFilter ? { name: deptFilter } : {}),
                 ...(branch && branch !== 'all' ? { branchName: branch } : {})
             }).lean(),
-            Plan.find({ isArchived: { $ne: true }, isTemplate: { $ne: true } }).lean(),
+            Plan.find({ ...orgFilter, isArchived: { $ne: true }, isTemplate: { $ne: true } }).lean(),
             Task.countDocuments(taskFilter),
             Task.countDocuments({ ...taskFilter, status: 'Completed' }),
             Task.countDocuments({ ...taskFilter, status: { $nin: ['Completed', 'Cancelled'] }, dueDate: { $ne: '', $lt: todayIso } })
@@ -130,6 +133,7 @@ router.get('/overview', async (req, res, next) => {
 router.get('/export', async (req, res, next) => {
     try {
         const { type = 'tasks', format = 'csv', department } = req.query;
+        const orgFilter = await getOrgScopeFilter(req);
         const deptScope = req.user.department || (department && department !== 'all' ? department : null);
         const fmt = String(format).toLowerCase();
 
@@ -142,6 +146,7 @@ router.get('/export', async (req, res, next) => {
                 return res.status(403).json({ message: 'HR authorization required to export employee records' });
             }
             const emps = await Employee.find({
+                ...orgFilter,
                 isArchived: { $ne: true },
                 ...(deptScope ? { $or: [{ department: deptScope }, { departmentName: deptScope }] } : {})
             }).sort({ fullName: 1 }).lean();

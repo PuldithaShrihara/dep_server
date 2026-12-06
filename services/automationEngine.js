@@ -217,4 +217,40 @@ async function runJobByKey(key, { force = false } = {}) {
     return { key, status, summary, itemsProcessed };
 }
 
-module.exports = { ensureDefaultJobs, runJobByKey, DEFAULT_JOBS };
+let schedulerTimer = null;
+
+function startInProcessScheduler(intervalMs = 60 * 60 * 1000) {
+    if (schedulerTimer) return;
+    const ms = Math.max(60000, Number(process.env.AUTOMATION_TICK_INTERVAL_MS || intervalMs));
+    schedulerTimer = setInterval(async () => {
+        try {
+            await ensureDefaultJobs();
+            const jobs = await ScheduledJob.find({ isEnabled: true }).select('key').lean();
+            for (const j of jobs) {
+                await runJobByKey(j.key).catch((err) => {
+                    console.warn(`[automation] Job ${j.key} error:`, err.message);
+                });
+            }
+        } catch (err) {
+            console.warn('[automation] Scheduler tick error:', err.message);
+        }
+    }, ms);
+    if (typeof schedulerTimer.unref === 'function') {
+        schedulerTimer.unref();
+    }
+}
+
+function stopInProcessScheduler() {
+    if (schedulerTimer) {
+        clearInterval(schedulerTimer);
+        schedulerTimer = null;
+    }
+}
+
+module.exports = {
+    ensureDefaultJobs,
+    runJobByKey,
+    DEFAULT_JOBS,
+    startInProcessScheduler,
+    stopInProcessScheduler
+};

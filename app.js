@@ -87,6 +87,7 @@ function createApp() {
     app.use('/api/new-employees', require('./routes/newEmployees'));
 
     // Phase 2 Core Platform Routes (auto-mounted once created)
+    mountOptionalRoute(app, '/api/platform', './routes/platform');
     mountOptionalRoute(app, '/api/organization', './routes/organization');
     mountOptionalRoute(app, '/api/roles', './routes/roles');
     mountOptionalRoute(app, '/api/employees', './routes/employees');

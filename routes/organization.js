@@ -26,10 +26,15 @@ async function getOrCreateDefaultOrg() {
 
 router.get('/', async (req, res, next) => {
     try {
-        const org = await getOrCreateDefaultOrg();
+        const org = req.user?.organizationId
+            ? await Organization.findById(req.user.organizationId)
+            : await getOrCreateDefaultOrg();
+        if (!org) {
+            return res.status(404).json({ message: 'Organization not found' });
+        }
         res.json({
             organization: org,
-            availableModules: Organization.ALL_MODULES
+            availableModules: Organization.ALL_MODULES || Organization.ALL_MODULE_KEYS
         });
     } catch (err) {
         next(err);
@@ -38,7 +43,12 @@ router.get('/', async (req, res, next) => {
 
 router.put('/', requireSystemAdmin, async (req, res, next) => {
     try {
-        const org = await getOrCreateDefaultOrg();
+        const org = req.user?.organizationId
+            ? await Organization.findById(req.user.organizationId)
+            : await getOrCreateDefaultOrg();
+        if (!org) {
+            return res.status(404).json({ message: 'Organization not found' });
+        }
         const body = req.body || {};
 
         const updatable = [
@@ -80,8 +90,9 @@ router.put('/', requireSystemAdmin, async (req, res, next) => {
             org.branches = body.branches;
         }
         if (Array.isArray(body.enabledModules)) {
+            const allowedMods = Organization.ALL_MODULES || Organization.ALL_MODULE_KEYS || [];
             org.enabledModules = body.enabledModules.filter((m) =>
-                Organization.ALL_MODULES.includes(m)
+                allowedMods.includes(m)
             );
         }
 
@@ -98,7 +109,7 @@ router.put('/', requireSystemAdmin, async (req, res, next) => {
 
         res.json({
             organization: org,
-            availableModules: Organization.ALL_MODULES
+            availableModules: Organization.ALL_MODULES || Organization.ALL_MODULE_KEYS
         });
     } catch (err) {
         next(err);

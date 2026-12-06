@@ -4,6 +4,7 @@ const Task = require('../models/Task');
 const { authMiddleware, requireNonReadOnly, departmentEditMiddleware } = require('../middleware/auth');
 const { escapeRegex } = require('../middleware/security');
 const { recordAudit } = require('../services/auditService');
+const { getOrgScopeFilter, resolveUserOrgId } = require('../utils/orgScope');
 
 const router = express.Router();
 
@@ -30,7 +31,8 @@ async function reconcileParentProgress(parentTaskId) {
 router.get('/', async (req, res, next) => {
     try {
         const { module, projectId, planId, department, status, priority, search, parentTaskId, page = 1, limit = 100 } = req.query;
-        const filter = { isArchived: { $ne: true } };
+        const orgFilter = await getOrgScopeFilter(req);
+        const filter = { ...orgFilter, isArchived: { $ne: true } };
 
         if (module && module !== 'all') filter.module = module;
         if (projectId && mongoose.Types.ObjectId.isValid(projectId)) filter.projectId = projectId;
@@ -78,7 +80,9 @@ router.post('/', requireNonReadOnly, departmentEditMiddleware, async (req, res, 
         const title = String(body.title || '').trim();
         if (!title) return res.status(400).json({ message: 'Task title is required' });
 
+        const orgId = await resolveUserOrgId(req);
         const task = await Task.create({
+            organizationId: orgId,
             module: body.module || 'task_management',
             projectId: body.projectId && mongoose.isValidObjectId(body.projectId) ? body.projectId : null,
             planId: body.planId && mongoose.isValidObjectId(body.planId) ? body.planId : null,
@@ -135,6 +139,10 @@ router.patch('/:id', requireNonReadOnly, async (req, res, next) => {
         }
         const task = await Task.findById(req.params.id);
         if (!task) return res.status(404).json({ message: 'Task not found' });
+
+        if (req.user.organizationId && task.organizationId && String(task.organizationId) !== String(req.user.organizationId)) {
+            return res.status(403).json({ message: 'Cross-organization access denied' });
+        }
 
         if (req.user.department && task.department && req.user.department !== task.department && !['Admin', 'SystemAdmin', 'OrgAdmin'].includes(req.user.role)) {
             return res.status(403).json({ message: 'Access denied for this department task' });

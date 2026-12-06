@@ -79,7 +79,8 @@ const authMiddleware = async (req, res, next) => {
             fullName: user.fullName,
             email: user.email,
             status: user.status,
-            tokenVersion: currentTokenVersion
+            tokenVersion: currentTokenVersion,
+            isPlatformAdmin: Boolean(user.isPlatformAdmin) || (isAdminRole(user.role) && !user.organizationId)
         };
         next();
     } catch (err) {
@@ -215,12 +216,21 @@ const departmentEditMiddleware = async (req, res, next) => {
     }
 };
 
+/** Only platform-level super administrators may manage client workspaces and packages. */
+const requirePlatformAdmin = (req, res, next) => {
+    if (!req.user || req.user.status !== 'Active' || !req.user.isPlatformAdmin) {
+        return res.status(403).json({ message: 'Platform super administrator access required' });
+    }
+    next();
+};
+
 module.exports = {
     authMiddleware,
     roleMiddleware,
     requireAdmin,
     requireSuperAdmin,
     requireSystemAdmin: requireSuperAdmin,
+    requirePlatformAdmin,
     requireHrAccess,
     requireNonReadOnly,
     requireWriteAccess: requireNonReadOnly,

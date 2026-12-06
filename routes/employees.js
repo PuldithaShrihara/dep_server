@@ -8,6 +8,7 @@ const { authMiddleware, requireHrAccess, requireSystemAdmin } = require('../midd
 const { escapeRegex } = require('../middleware/security');
 const { parseSriLankanNic } = require('../utils/nicParser');
 const { recordAudit } = require('../services/auditService');
+const { getOrgScopeFilter, resolveUserOrgId } = require('../utils/orgScope');
 
 const router = express.Router();
 
@@ -49,7 +50,8 @@ router.post('/parse-nic', (req, res) => {
 router.get('/', async (req, res, next) => {
     try {
         const { department, status, branch, search, includeArchived, page = 1, limit = 50 } = req.query;
-        const filter = {};
+        const orgFilter = await getOrgScopeFilter(req);
+        const filter = { ...orgFilter };
         if (includeArchived !== 'true') filter.isArchived = { $ne: true };
         if (department && department !== 'all') filter.department = department;
         if (status && status !== 'all') filter.employmentStatus = status;
@@ -101,6 +103,10 @@ router.get('/:id', async (req, res, next) => {
             .populate('reportingManagerId', 'fullName employeeCode designation')
             .populate('userId', 'username role status');
         if (!emp) return res.status(404).json({ message: 'Employee not found' });
+
+        if (req.user.organizationId && emp.organizationId && String(emp.organizationId) !== String(req.user.organizationId)) {
+            return res.status(403).json({ message: 'Cross-organization access denied' });
+        }
 
         const isSelf = req.user.employeeId && String(req.user.employeeId) === String(emp._id);
         const hr = isHrUser(req.user) || isSelf;
@@ -156,7 +162,9 @@ router.post('/', requireHrAccess, async (req, res, next) => {
             }
         }
 
+        const orgId = await resolveUserOrgId(req);
         const created = await Employee.create({
+            organizationId: orgId,
             employeeCode: employeeCode || `EMP-${Date.now().toString().slice(-6)}`,
             fullName,
             nameWithInitials: String(body.nameWithInitials || '').trim(),
@@ -409,6 +417,133 @@ router.post('/migrate-legacy', requireSystemAdmin, async (req, res, next) => {
         }
 
         res.json(summary);
+    } catch (err) {
+        next(err);
+    }
+});
+
+// Bulk CSV/row import preview & execution (HR only, never overwrites existing employees)
+function parseCsvRows(csvText) {
+    const lines = String(csvText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) return [];
+    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
+    return lines.slice(1).map((line) => {
+        const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+        const obj = {};
+        headers.forEach((h, idx) => { obj[h] = cols[idx] || ''; });
+        return {
+            fullName: obj.fullname || obj.full_name || obj.name || '',
+            nic: obj.nic || '',
+            email: obj.email || '',
+            phone: obj.phone || obj.contact || '',
+            department: obj.department || '',
+            designation: obj.designation || '',
+            joiningDate: obj.joiningdate || obj.joining_date || '',
+            employeeCode: obj.employeecode || obj.employee_code || ''
+        };
+    });
+}
+
+async function evaluateImportRows(rows, orgFilter) {
+    const existing = await Employee.find(orgFilter).select('nic email employeeCode').lean();
+    const existingNics = new Set(existing.map((e) => e.nic).filter(Boolean));
+    const existingEmails = new Set(existing.map((e) => e.email).filter(Boolean));
+    const existingCodes = new Set(existing.map((e) => e.employeeCode).filter(Boolean));
+    const batchNics = new Set();
+
+    return rows.map((r, index) => {
+        const errors = [];
+        const fullName = String(r.fullName || '').trim();
+        const nic = String(r.nic || '').trim().toUpperCase();
+        const email = String(r.email || '').trim().toLowerCase();
+        const code = String(r.employeeCode || '').trim().toUpperCase();
+
+        if (!fullName) errors.push('Missing fullName');
+        if (nic && existingNics.has(nic)) errors.push(`Duplicate NIC in database: ${nic}`);
+        if (nic && batchNics.has(nic)) errors.push(`Duplicate NIC in import batch: ${nic}`);
+        if (email && existingEmails.has(email)) errors.push(`Duplicate email: ${email}`);
+        if (code && existingCodes.has(code)) errors.push(`Duplicate employeeCode: ${code}`);
+        if (nic) batchNics.add(nic);
+
+        let parsedDob = '';
+        let parsedGender = '';
+        if (nic) {
+            const p = parseSriLankanNic(nic);
+            if (p.valid) {
+                parsedDob = p.dob;
+                parsedGender = p.gender;
+            }
+        }
+
+        return {
+            rowNumber: index + 1,
+            valid: errors.length === 0,
+            errors,
+            data: {
+                fullName,
+                nic: nic || undefined,
+                dob: r.dob || parsedDob,
+                gender: r.gender || parsedGender,
+                email: email || undefined,
+                phone: String(r.phone || '').trim(),
+                department: String(r.department || '').trim(),
+                designation: String(r.designation || '').trim(),
+                joiningDate: String(r.joiningDate || '').trim(),
+                employeeCode: code || undefined
+            }
+        };
+    });
+}
+
+router.post('/import-preview', requireHrAccess, async (req, res, next) => {
+    try {
+        const orgFilter = await getOrgScopeFilter(req);
+        const rows = Array.isArray(req.body?.rows)
+            ? req.body.rows
+            : parseCsvRows(req.body?.csvText || '');
+        const evaluated = await evaluateImportRows(rows, orgFilter);
+        res.json({
+            total: evaluated.length,
+            validCount: evaluated.filter((r) => r.valid).length,
+            invalidCount: evaluated.filter((r) => !r.valid).length,
+            rows: evaluated
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
+router.post('/import', requireHrAccess, async (req, res, next) => {
+    try {
+        const orgId = await resolveUserOrgId(req);
+        const orgFilter = await getOrgScopeFilter(req);
+        const rows = Array.isArray(req.body?.rows)
+            ? req.body.rows
+            : parseCsvRows(req.body?.csvText || '');
+        const evaluated = await evaluateImportRows(rows, orgFilter);
+        const validRows = evaluated.filter((r) => r.valid);
+
+        const toCreate = validRows.map((r, idx) => ({
+            ...r.data,
+            organizationId: orgId,
+            employeeCode: r.data.employeeCode || `IMP-${Date.now().toString().slice(-5)}-${idx + 1}`,
+            employmentStatus: 'Probation'
+        }));
+
+        const created = toCreate.length > 0 ? await Employee.insertMany(toCreate, { ordered: false }) : [];
+        await recordAudit({
+            req,
+            action: 'EMPLOYEES_BULK_IMPORTED',
+            module: 'employees',
+            resourceType: 'Employee',
+            summary: `Bulk imported ${created.length} employee(s); skipped ${evaluated.length - validRows.length} invalid/duplicate row(s)`
+        });
+
+        res.status(201).json({
+            importedCount: created.length,
+            skippedCount: evaluated.length - validRows.length,
+            errors: evaluated.filter((r) => !r.valid)
+        });
     } catch (err) {
         next(err);
     }

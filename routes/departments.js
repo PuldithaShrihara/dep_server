@@ -5,6 +5,7 @@ const Plan = require('../models/Plan');
 const { authMiddleware, requireSystemAdmin } = require('../middleware/auth');
 const { calculatePlanPercentage } = require('../utils/planProgress');
 const { recordAudit } = require('../services/auditService');
+const { getOrgScopeFilter, resolveUserOrgId } = require('../utils/orgScope');
 
 const router = express.Router();
 
@@ -12,7 +13,8 @@ const router = express.Router();
 router.get('/', authMiddleware, async (req, res, next) => {
     try {
         const includeArchived = req.query.includeArchived === 'true';
-        const filter = includeArchived ? {} : { isArchived: { $ne: true } };
+        const orgFilter = await getOrgScopeFilter(req);
+        const filter = { ...orgFilter, ...(includeArchived ? {} : { isArchived: { $ne: true } }) };
 
         const [departments, allPlans] = await Promise.all([
             Department.find(filter)
@@ -21,7 +23,7 @@ router.get('/', authMiddleware, async (req, res, next) => {
                 .sort({ name: 1 })
                 .lean(),
             Plan.find(
-                { isArchived: { $ne: true }, isTemplate: { $ne: true } },
+                { ...orgFilter, isArchived: { $ne: true }, isTemplate: { $ne: true } },
                 'department tasks.product tasks.mainGoal tasks.description tasks.marketingChannel tasks.assets tasks.status tasks.done tasks._isSubtask tasks.mediaType rdMainTasks.title rdMainTasks.status rdMainTasks.isDone rdMainTasks.subtasks.title rdMainTasks.subtasks.status rdMainTasks.subtasks.isDone'
             ).lean()
         ]);

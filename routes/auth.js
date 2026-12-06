@@ -41,6 +41,8 @@ function userPublicFields(user) {
         status: user.status || 'Active',
         mfaEnabled: Boolean(user.mfaEnabled),
         mfaMethod: user.mfaMethod || 'none',
+        isPlatformAdmin: Boolean(user.isPlatformAdmin) || (['Admin', 'SystemAdmin', 'OrgAdmin'].includes(user.role) && !user.organizationId),
+        mustChangePassword: Boolean(user.mustChangePassword),
         lastLoginAt: user.lastLoginAt || null,
         notificationPreferences: user.notificationPreferences || {
             inApp: true,
